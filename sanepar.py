@@ -9,6 +9,14 @@ SITUACOES = {
     4: "Abastecimento Normalizado"
 }
 
+# (connect, read) em segundos
+TIMEOUT = (10, 45)
+
+
+class SaneparIndisponivel(Exception):
+    """A consulta falhou: não dá para saber se há manutenção ou não."""
+
+
 PORTAL_ORIGIN = "https://portal.sanepar.com.br"
 
 HEADERS_PORTAL = {
@@ -30,8 +38,10 @@ HEADERS_PORTAL = {
 def criar_sessao():
     session = requests.Session()
     retries = Retry(
-        total=3,
-        backoff_factor=2,
+        total=4,
+        connect=4,
+        read=4,
+        backoff_factor=3,
         status_forcelist=[429, 500, 502, 503, 504],
         allowed_methods=["GET"]
     )
@@ -60,19 +70,17 @@ def consultar_cep(cep):
         "f": "json"
     }
 
-    geo_resp = session.get(geo_url, params=geo_params, timeout=30)
-    geo_resp.raise_for_status()
+    try:
+        geo_resp = session.get(geo_url, params=geo_params, timeout=TIMEOUT)
+        geo_resp.raise_for_status()
+        geo = geo_resp.json()
+    except (requests.RequestException, ValueError) as e:
+        raise SaneparIndisponivel(f"Falha na geocodificação do CEP: {e}") from e
 
-    if not geo_resp.text.strip():
-        print("Aviso: Resposta vazia do serviço de geocodificação.")
-        return []
-
-    geo = geo_resp.json()
     candidatos = geo.get("candidates", [])
 
     if not candidatos:
-        print(f"Aviso: Nenhuma coordenada encontrada para o CEP {cep}.")
-        return []
+        raise SaneparIndisponivel(f"Nenhuma coordenada encontrada para o CEP {cep}.")
 
     x = candidatos[0]["location"]["x"]
     y = candidatos[0]["location"]["y"]
@@ -98,27 +106,27 @@ def consultar_cep(cep):
         "geometry": f'{{"x":{x},"y":{y}}}'
     }
 
-    resp = session.get(query_url, params=params, timeout=30)
+    try:
+        resp = session.get(query_url, params=params, timeout=TIMEOUT)
+    except requests.RequestException as e:
+        raise SaneparIndisponivel(f"Sanepar não respondeu: {e}") from e
 
-    if resp.status_code == 403 or not resp.text.strip():
-        print(
+    if resp.status_code != 200 or not resp.text.strip():
+        raise SaneparIndisponivel(
             f"Erro na consulta Sanepar. Status HTTP: {resp.status_code} | "
             f"Body: {resp.text[:300]}"
         )
-        return []
 
     try:
         resposta = resp.json()
-    except ValueError:
-        print(
-            f"Erro: Resposta não é JSON válido (Status {resp.status_code}). "
+    except ValueError as e:
+        raise SaneparIndisponivel(
+            f"Resposta não é JSON válido (Status {resp.status_code}). "
             f"Conteúdo: {resp.text[:300]}"
-        )
-        return []
+        ) from e
 
     if "error" in resposta:
-        print(f"Erro retornado pelo ArcGIS: {resposta['error']}")
-        return []
+        raise SaneparIndisponivel(f"Erro retornado pelo ArcGIS: {resposta['error']}")
 
     resultado = []
 

@@ -2,7 +2,7 @@ from dotenv import load_dotenv
 import os
 import json
 import requests
-from sanepar import consultar_cep, montar_mensagem
+from sanepar import consultar_cep, montar_mensagem, SaneparIndisponivel
 load_dotenv()
 
 TOKEN = os.getenv("TELEGRAM_TOKEN")
@@ -59,7 +59,13 @@ if __name__ == "__main__":
 
     log("Consultando Sanepar")
 
-    registros = consultar_cep(CEP)
+    try:
+        registros = consultar_cep(CEP)
+    except SaneparIndisponivel as e:
+        # Não altera o status salvo nem notifica: sem resposta não dá para
+        # afirmar que não há manutenção. A próxima execução tenta de novo.
+        log(f"::warning::Consulta à Sanepar falhou, nada foi alterado. {e}")
+        raise SystemExit(0)
 
     mensagem = montar_mensagem(registros)
 
